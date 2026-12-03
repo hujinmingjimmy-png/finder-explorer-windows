@@ -261,10 +261,10 @@
     <div class="header">
       <div class="title-wrap">
         <span class="title" id="title">产出文件列表</span>
-        <span class="hint-badge">双击弹出访达</span>
+        <span class="hint-badge">双击定位文件</span>
       </div>
       <div class="header-actions">
-        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">在访达打开目录</button>
+        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">在文件管理器打开目录</button>
       </div>
     </div>
     <div class="list" id="list">
@@ -376,22 +376,22 @@
       async function reveal(targetPath, rowEl) {
         try {
           await callServerTool('reveal_in_finder', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
-          showStatus(`已在访达中定位：${name}`);
+          const name = targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath;
+          showStatus(`已在文件管理器中定位：${name}`);
           if (rowEl) {
             rowEl.classList.remove('flash');
             void rowEl.offsetWidth;
             rowEl.classList.add('flash');
           }
         } catch (err) {
-          showStatus(`无法打开访达：${err.message}`, true);
+          showStatus(`无法打开文件管理器：${err.message}`, true);
         }
       }
 
       async function openDefault(targetPath) {
         try {
           await callServerTool('open_in_system', { path: targetPath });
-          const name = targetPath.split('/').filter(Boolean).pop() || targetPath;
+          const name = targetPath.split(/[\\/]/).filter(Boolean).pop() || targetPath;
           showStatus(`已用默认程序打开：${name}`);
         } catch (err) {
           showStatus(`打开失败：${err.message}`, true);
@@ -448,7 +448,7 @@
         for (const item of state.items) {
           const row = document.createElement('div');
           row.className = 'row' + (state.selectedPath === item.path ? ' selected' : '');
-          row.title = `${item.path}\n双击在访达中定位显示`;
+          row.title = `${item.path}\n双击在文件管理器中定位显示`;
 
           const icon = document.createElement('div');
           icon.className = 'icon';
@@ -492,8 +492,8 @@
           const btnFinder = document.createElement('button');
           btnFinder.type = 'button';
           btnFinder.className = 'mini-btn finder';
-          btnFinder.textContent = '访达';
-          btnFinder.title = '在访达中定位显示 (open -R)';
+          btnFinder.textContent = '文件管理器';
+          btnFinder.title = '在文件管理器中定位显示';
           btnFinder.addEventListener('click', (e) => {
             e.stopPropagation();
             reveal(item.path, row);
@@ -547,10 +547,11 @@
       }
 
       elBtnDir.addEventListener('click', () => {
-        if (state.sourceDir) reveal(state.sourceDir);
+        if (state.sourceDir) openDefault(state.sourceDir);
       });
 
       window.addEventListener('message', (event) => {
+        if (event.source !== window.parent) return;
         const msg = event.data;
         if (!msg || typeof msg !== 'object') return;
 
@@ -591,11 +592,19 @@
         new ResizeObserver(() => reportSize()).observe(elCard);
       }
 
+      function renderError(message) {
+        const error = document.createElement('div');
+        error.className = 'empty';
+        error.textContent = message;
+        elList.replaceChildren(error);
+        reportSize();
+      }
+
       async function connect() {
         try {
           const initRes = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'Finder Inline Card', version: '1.0.0' },
+            appInfo: { name: 'Finder Inline Card', version: '1.2.0' },
             appCapabilities: {},
           });
           if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
@@ -614,12 +623,12 @@
                   }
                 })
                 .catch((err) => {
-                  elList.innerHTML = `<div class="empty">加载失败：${err.message}</div>`;
+                  renderError(`加载失败：${err.message}`);
                 });
             }
           }, 250);
         } catch (err) {
-          elList.innerHTML = `<div class="empty">连接失败：${err.message}</div>`;
+          renderError(`连接失败：${err.message}`);
         }
       }
 

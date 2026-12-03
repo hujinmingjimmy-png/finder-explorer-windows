@@ -3,11 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { normalizeLocalPath, createSystemActions } from './platform.mjs';
 
-const execFileAsync = promisify(execFile);
+const systemActions = createSystemActions();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,7 +15,7 @@ const PLUGIN_ROOT = path.resolve(__dirname, '..');
 const APP_URI = 'ui://finder-explorer/app.html';
 const INLINE_URI = 'ui://finder-explorer/inline.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
-const SERVER_INFO = { name: 'finder-explorer', version: '1.0.0' };
+const SERVER_INFO = { name: 'finder-explorer', version: JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'plugin.json'), 'utf8')).version };
 
 function parseArgs(argv) {
   let dataDir = null;
@@ -33,7 +32,8 @@ function parseArgs(argv) {
 }
 
 const { dataDir: DATA_DIR } = parseArgs(process.argv.slice(2));
-const STATE_FILE = DATA_DIR ? path.join(DATA_DIR, 'state.json') : null;
+const persistenceDir = DATA_DIR || process.env.PLUGIN_DATA;
+const STATE_FILE = persistenceDir ? path.join(persistenceDir, 'state.json') : null;
 
 function loadState() {
   const defaults = {
@@ -71,19 +71,7 @@ function saveState(nextState) {
 let appState = loadState();
 
 function expandPath(inputPath) {
-  if (!inputPath || typeof inputPath !== 'string') return '';
-  let trimmed = inputPath.trim();
-  if (trimmed.startsWith('file://')) {
-    try {
-      trimmed = decodeURIComponent(new URL(trimmed).pathname);
-    } catch {
-      trimmed = trimmed.slice('file://'.length);
-    }
-  }
-  const home = os.homedir();
-  if (trimmed === '~') return home;
-  if (trimmed.startsWith('~/')) return path.join(home, trimmed.slice(2));
-  return path.resolve(trimmed);
+  return normalizeLocalPath(inputPath);
 }
 
 function getAppDataDir() {
@@ -127,7 +115,7 @@ function getQuickRoots() {
   const cwd = process.cwd();
   const isUsefulCwd =
     cwd &&
-    cwd !== '/' &&
+    cwd !== path.parse(cwd).root &&
     cwd !== PLUGIN_ROOT &&
     cwd !== home;
 
@@ -179,6 +167,13 @@ function getQuickRoots() {
   pushRoot('文稿 (Documents)', path.join(home, 'Documents'), 'system');
   pushRoot('主目录 (~)', home, 'system');
 
+  if (process.platform === 'win32') {
+    for (let code = 65; code <= 90; code += 1) {
+      const drive = `${String.fromCharCode(code)}:\\`;
+      pushRoot(`磁盘 ${drive}`, drive, 'system', '磁盘');
+    }
+  }
+
   return roots;
 }
 
@@ -187,12 +182,13 @@ function resolveDefaultPath(requestedPath) {
     const resolved = expandPath(requestedPath);
     if (isDirectoryPath(resolved)) return resolved;
     if (pathExists(resolved)) return path.dirname(resolved);
+    throw new Error(`文件或目录不存在：${requestedPath}`);
   }
   if (appState.lastPath && isDirectoryPath(appState.lastPath)) {
     return appState.lastPath;
   }
   const cwd = process.cwd();
-  if (cwd && cwd !== '/' && cwd !== PLUGIN_ROOT) {
+  if (cwd && cwd !== path.parse(cwd).root && cwd !== PLUGIN_ROOT) {
     return cwd;
   }
   const brain = getBrainDir();
@@ -205,7 +201,7 @@ function buildBreadcrumbs(dirPath) {
   let current = path.resolve(dirPath);
   while (true) {
     const parent = path.dirname(current);
-    const name = current === '/' ? '/' : path.basename(current);
+    const name = path.basename(current) || current;
     parts.unshift({ name, path: current });
     if (parent === current) break;
     current = parent;
@@ -482,9 +478,9 @@ function buildInlineItems(args = {}) {
 const TOOLS = [
   {
     name: 'open_finder_browser',
-    title: 'Finder 浏览器',
+    title: '文件浏览器',
     description:
-      '打开 Finder 文件浏览器面板（侧边栏或全局视图），浏览当前工作区与反重力产出目录，双击任意文件即可弹出 macOS 访达并高亮定位该文件。',
+      '打开 文件浏览器面板（侧边栏或全局视图），浏览当前工作区与反重力产出目录，双击任意文件即可弹出 系统文件管理器并高亮定位该文件。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -505,8 +501,8 @@ const TOOLS = [
       },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: 'Finder 浏览器' },
-          { type: 'global', title: 'Finder 浏览器' },
+          { type: 'aux_pane', title: '文件浏览器' },
+          { type: 'global', title: '文件浏览器' },
         ],
       },
     },
@@ -515,7 +511,7 @@ const TOOLS = [
     name: 'show_files_inline',
     title: '消息内嵌文件卡片',
     description:
-      '直接在对话消息列表内渲染可交互的文件列表卡片，用户在聊天中双击任意文件即可弹出 macOS 访达（open -R）并高亮选中该文件。',
+      '直接在对话消息列表内渲染可交互的文件列表卡片，用户在聊天中双击任意文件即可弹出 系统文件管理器并高亮选中该文件。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -543,7 +539,7 @@ const TOOLS = [
   {
     name: 'list_directory',
     title: '列出目录内容',
-    description: '列出指定目录下的文件与子文件夹，供 Finder 浏览器面板使用。',
+    description: '列出指定目录下的文件与子文件夹，供 文件浏览器面板使用。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -579,14 +575,14 @@ const TOOLS = [
   },
   {
     name: 'reveal_in_finder',
-    title: '在访达中定位显示',
-    description: '调用 macOS `open -R` 打开访达（Finder）并高亮选中指定文件或目录。',
+    title: '在文件管理器中定位显示',
+    description: '调用 系统文件管理器并高亮选中指定文件或目录。',
     inputSchema: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: '要在访达中定位显示的文件或目录绝对路径',
+          description: '要在文件管理器中定位显示的文件或目录绝对路径',
         },
       },
       required: ['path'],
@@ -600,7 +596,7 @@ const TOOLS = [
   {
     name: 'open_in_system',
     title: '用系统默认程序打开',
-    description: '调用 macOS `open` 用默认应用程序打开文件或直接打开目录窗口。',
+    description: '调用系统文件关联 用默认应用程序打开文件或直接打开目录窗口。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -642,7 +638,7 @@ async function handleToolCall(name, args = {}) {
       content: [
         {
           type: 'text',
-          text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}），双击任意文件即可在访达中定位显示。`,
+          text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}），双击任意文件即可在文件管理器中定位显示。`,
         },
       ],
       structuredContent: inlineData,
@@ -668,7 +664,7 @@ async function handleToolCall(name, args = {}) {
       content: [
         {
           type: 'text',
-          text: `已打开 Finder 浏览器，当前目录：${listing.currentPath}（共 ${listing.totalCount} 项）。在面板中双击任意文件即可在访达中弹出并定位。`,
+          text: `已打开 文件浏览器，当前目录：${listing.currentPath}（共 ${listing.totalCount} 项）。在面板中双击任意文件即可在文件管理器中弹出并定位。`,
         },
       ],
       structuredContent: {
@@ -735,15 +731,9 @@ async function handleToolCall(name, args = {}) {
         content: [{ type: 'text', text: `文件或目录不存在：${args.path || '(空路径)'}` }],
       };
     }
-    if (process.platform !== 'darwin') {
-      return {
-        isError: true,
-        content: [{ type: 'text', text: `当前系统 (${process.platform}) 不是 macOS，无法调用访达 open -R。` }],
-      };
-    }
-    await execFileAsync('open', ['-R', targetPath]);
+    await systemActions.reveal(targetPath);
     return {
-      content: [{ type: 'text', text: `已在访达中定位显示：${targetPath}` }],
+      content: [{ type: 'text', text: `已在文件管理器中定位显示：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'reveal' },
     };
   }
@@ -756,7 +746,7 @@ async function handleToolCall(name, args = {}) {
         content: [{ type: 'text', text: `文件或目录不存在：${args.path || '(空路径)'}` }],
       };
     }
-    await execFileAsync('open', [targetPath]);
+    await systemActions.open(targetPath);
     return {
       content: [{ type: 'text', text: `已用系统默认方式打开：${targetPath}` }],
       structuredContent: { ok: true, path: targetPath, action: 'open' },
@@ -854,14 +844,14 @@ async function handleMessage(msg) {
         resources: [
           {
             uri: APP_URI,
-            name: 'Finder 浏览器界面',
-            description: 'Antigravity 侧边栏文件浏览器，双击文件调用 macOS 访达定位显示',
+            name: '文件浏览器界面',
+            description: 'Antigravity 侧边栏文件浏览器，双击文件调用 系统文件管理器定位显示',
             mimeType: APP_MIME_TYPE,
           },
           {
             uri: INLINE_URI,
             name: '消息内嵌文件卡片',
-            description: '在对话消息流中直接展示文件列表，双击任意文件弹出 macOS 访达定位显示',
+            description: '在对话消息流中直接展示文件列表，双击任意文件弹出 系统文件管理器定位显示',
             mimeType: APP_MIME_TYPE,
           },
         ],
